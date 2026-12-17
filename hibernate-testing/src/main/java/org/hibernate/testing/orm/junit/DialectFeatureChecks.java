@@ -1146,7 +1146,8 @@ abstract public class DialectFeatureChecks {
 				&& !( dialect instanceof SQLServerDialect )
 				&& !( dialect instanceof H2Dialect )
 				&& !( dialect instanceof CockroachDialect )
-				&& !( dialect instanceof SpannerDialect );
+				&& !( dialect instanceof SpannerDialect )
+				&& !( dialect instanceof SpannerPostgreSQLDialect );
 		}
 	}
 
