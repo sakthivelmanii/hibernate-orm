@@ -5,15 +5,18 @@ import java.util.List;
 
 import org.hibernate.HibernateException;
 import org.hibernate.JDBCException;
+import org.hibernate.QueryException;
 import org.hibernate.community.dialect.SingleStoreDialect;
 import org.hibernate.dialect.CockroachDialect;
 import org.hibernate.dialect.DB2Dialect;
 import org.hibernate.dialect.H2Dialect;
 import org.hibernate.dialect.SpannerDialect;
+import org.hibernate.dialect.SpannerPostgreSQLDialect;
 import org.hibernate.sql.exec.ExecutionException;
 
 import org.hibernate.testing.orm.junit.DialectFeatureChecks;
 import org.hibernate.testing.orm.junit.DomainModel;
+import org.hibernate.testing.orm.junit.RequiresDialect;
 import org.hibernate.testing.orm.junit.RequiresDialectFeature;
 import org.hibernate.testing.orm.junit.SessionFactory;
 import org.hibernate.testing.orm.junit.SessionFactoryScope;
@@ -26,6 +29,8 @@ import jakarta.persistence.Tuple;
 
 import static org.hibernate.orm.test.function.json.JsonTestHelper.assertNoInjection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -209,6 +214,7 @@ public class JsonValueTest {
 	@SkipForDialect(dialectClass = CockroachDialect.class, reason = "The CockroachDB emulation doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = SingleStoreDialect.class, reason = "The SingleStore emulation doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = DB2Dialect.class, reason = "DB2 doesn't support quoted member names in JSON paths")
+	@SkipForDialect(dialectClass = SpannerPostgreSQLDialect.class, reason = "The Spanner PostgreSQL emulation doesn't support quoted member names in JSON paths")
 	public void testPathQuoteRoundTrip(SessionFactoryScope scope) {
 		persistSpecialCharacterEntity( scope );
 		scope.inSession( em -> {
@@ -225,6 +231,7 @@ public class JsonValueTest {
 	@SkipForDialect(dialectClass = SingleStoreDialect.class, reason = "The SingleStore emulation doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = DB2Dialect.class, reason = "DB2 doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = SpannerDialect.class, reason = "Spanner's JSONPath doesn't support the \\\\ escape sequence in quoted member names")
+	@SkipForDialect(dialectClass = SpannerPostgreSQLDialect.class, reason = "The Spanner PostgreSQL emulation doesn't support quoted member names in JSON paths")
 	public void testPathBackslashRoundTrip(SessionFactoryScope scope) {
 		persistSpecialCharacterEntity( scope );
 		scope.inSession( em -> {
@@ -245,6 +252,57 @@ public class JsonValueTest {
 			entity.getJson().put( "a'b", "x'y" );
 			entity.getJson().put( "a\\b", "x\\y" );
 			em.persist( entity );
+		} );
+	}
+
+	@Test
+	@RequiresDialect(SpannerPostgreSQLDialect.class)
+	public void testSpannerPostgreSQLNullAndEdgeCases(SessionFactoryScope scope) {
+		scope.inTransaction( em -> {
+			EntityWithJson nullDoc = new EntityWithJson();
+			nullDoc.setId( 2L );
+			nullDoc.setJson( null );
+			em.persist( nullDoc );
+		} );
+		scope.inSession( em -> {
+			// SQL NULL document in SELECT and 3-valued logic in WHERE / WHERE NOT
+			assertNull( em.createQuery( "select json_value(e.json, '$.theString') from EntityWithJson e where e.id = 2", String.class )
+					.getSingleResult() );
+			assertEquals( List.of( 1L ), em.createQuery( "select e.id from EntityWithJson e where json_value(e.json, '$.theString') = 'abc'", Long.class )
+					.getResultList() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where not (json_value(e.json, '$.theString') = 'abc')", Long.class )
+					.getResultList() );
+			assertNull( em.createQuery( "select json_value(null, '$.theString') from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+
+			// SQL NULL path literal, bound NULL path parameter, and bound NULL passing parameter
+			assertNull( em.createQuery( "select json_value(e.json, null) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_value(e.json, :path returning Integer) from EntityWithJson e where e.id = 1", Integer.class )
+					.setParameter( "path", null )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_value(e.json, '$.theArray[$idx]' passing :idx as idx) from EntityWithJson e where e.id = 1", String.class )
+					.setParameter( "idx", null )
+					.getSingleResult() );
+
+			// Root path '$' on scalar JSON and empty/malformed/non-literal paths
+			assertEquals( "hello", em.createQuery( "select json_value('\"hello\"', '$') from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertEquals( 42, em.createQuery( "select json_value('42', '$' returning Integer) from EntityWithJson e where e.id = 1", Integer.class )
+					.getSingleResult() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, '') from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, 'theString') from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, concat('$.', cast(e.id as String))) from EntityWithJson e", String.class ).getResultList() );
+
+			// Supported vs rejected error/empty behaviors, binary returning type, and missing passing parameter
+			assertNull( em.createQuery( "select json_value(e.json, '$.missing' null on empty error on error) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, '$.theString' returning binary) from EntityWithJson e", byte[].class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, '$.theString' null on error) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, '$.theString' default 'x' on error) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, '$.theString' error on empty) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, '$.theString' default 'x' on empty) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_value(e.json, '$.theArray[$missing]') from EntityWithJson e", String.class ).getResultList() );
 		} );
 	}
 

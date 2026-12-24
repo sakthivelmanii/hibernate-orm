@@ -5,11 +5,14 @@ import java.util.List;
 
 import org.hibernate.HibernateException;
 import org.hibernate.JDBCException;
+import org.hibernate.QueryException;
 import org.hibernate.dialect.SQLServerDialect;
+import org.hibernate.dialect.SpannerPostgreSQLDialect;
 import org.hibernate.sql.exec.ExecutionException;
 
 import org.hibernate.testing.orm.junit.DialectFeatureChecks;
 import org.hibernate.testing.orm.junit.DomainModel;
+import org.hibernate.testing.orm.junit.RequiresDialect;
 import org.hibernate.testing.orm.junit.RequiresDialectFeature;
 import org.hibernate.testing.orm.junit.SessionFactory;
 import org.hibernate.testing.orm.junit.SessionFactoryScope;
@@ -22,6 +25,10 @@ import jakarta.persistence.Tuple;
 
 import static org.hibernate.orm.test.function.json.JsonTestHelper.assertNoInjection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -201,6 +208,70 @@ public class JsonQueryTest {
 					.setParameter( "path", "$\\'--" )
 					.setParameter( "val", "\\'--" )
 					.getResultList();
+		} );
+	}
+
+	@Test
+	@RequiresDialect(SpannerPostgreSQLDialect.class)
+	public void testSpannerPostgreSQLNullAndEdgeCases(SessionFactoryScope scope) {
+		scope.inTransaction( em -> {
+			EntityWithJson nullDoc = new EntityWithJson();
+			nullDoc.setId( 2L );
+			nullDoc.setJson( null );
+			em.persist( nullDoc );
+		} );
+		scope.inSession( em -> {
+			// SQL NULL document returns SQL NULL across all wrap modes (never '[null]')
+			assertNull( em.createQuery( "select json_query(e.json, '$.theArray') from EntityWithJson e where e.id = 2", String.class )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_query(e.json, '$.theInt' with wrapper) from EntityWithJson e where e.id = 2", String.class )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_query(e.json, '$.theInt' with conditional wrapper) from EntityWithJson e where e.id = 2", String.class )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_query(null, '$.theInt' with wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+
+			// Missing path returns SQL NULL even with wrapper / conditional wrapper
+			assertNull( em.createQuery( "select json_query(e.json, '$.missing' with wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_query(e.json, '$.missing' with conditional wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+
+			// WITH CONDITIONAL WRAPPER wraps scalars but does not wrap arrays or objects
+			assertEquals( "[1]", em.createQuery( "select json_query(e.json, '$.theInt' with conditional wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertEquals( "[\"a\", \"b\", \"c\"]", em.createQuery( "select json_query(e.json, '$.theArray' with conditional wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertTrue( em.createQuery( "select json_query(e.json, '$.theObject' with conditional wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult().startsWith( "{" ) );
+			assertTrue( em.createQuery( "select json_query(e.json, '$' with conditional wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult().startsWith( "{" ) );
+
+			// SQL NULL path literal, bound NULL path parameter, and bound NULL passing parameter
+			assertNull( em.createQuery( "select json_query(e.json, null) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_query(e.json, :path with wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.setParameter( "path", null )
+					.getSingleResult() );
+			assertNull( em.createQuery( "select json_query(e.json, '$.theArray[$idx]' passing :idx as idx with wrapper) from EntityWithJson e where e.id = 1", String.class )
+					.setParameter( "idx", null )
+					.getSingleResult() );
+
+			// Root path '$' and empty/malformed paths
+			assertNotNull( em.createQuery( "select json_query(e.json, '$') from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, '') from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, 'theArray') from EntityWithJson e", String.class ).getResultList() );
+
+			// Supported vs rejected error/empty behaviors
+			assertNull( em.createQuery( "select json_query(e.json, '$.missing' null on empty error on error) from EntityWithJson e where e.id = 1", String.class )
+					.getSingleResult() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, '$.theArray' null on error) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, '$.theArray' empty array on error) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, '$.theArray' empty object on error) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, '$.theArray' error on empty) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, '$.theArray' empty array on empty) from EntityWithJson e", String.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_query(e.json, '$.theArray' empty object on empty) from EntityWithJson e", String.class ).getResultList() );
 		} );
 	}
 

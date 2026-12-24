@@ -63,7 +63,10 @@ import org.hibernate.dialect.function.InsertSubstringOverlayEmulation;
 import org.hibernate.dialect.function.array.ArrayContainsOperatorFunction;
 import org.hibernate.dialect.function.array.ArrayIncludesOperatorFunction;
 import org.hibernate.dialect.function.json.SpannerPostgreSQLJsonArrayFunction;
+import org.hibernate.dialect.function.json.SpannerPostgreSQLJsonExistsFunction;
 import org.hibernate.dialect.function.json.SpannerPostgreSQLJsonObjectFunction;
+import org.hibernate.dialect.function.json.SpannerPostgreSQLJsonQueryFunction;
+import org.hibernate.dialect.function.json.SpannerPostgreSQLJsonValueFunction;
 import org.hibernate.query.sqm.CastType;
 import org.hibernate.dialect.aggregate.spi.AggregateSupport;
 import org.hibernate.dialect.function.CommonFunctionFactory;
@@ -314,6 +317,12 @@ public class SpannerPostgreSQLDialect extends PostgreSQLDialect implements Curre
 				new SpannerPostgreSQLJsonArrayFunction( functionContributions.getTypeConfiguration() ) );
 		functionRegistry.register( "json_object",
 				new SpannerPostgreSQLJsonObjectFunction( functionContributions.getTypeConfiguration() ) );
+		functionRegistry.register( "json_value",
+				new SpannerPostgreSQLJsonValueFunction( functionContributions.getTypeConfiguration() ) );
+		functionRegistry.register( "json_query",
+				new SpannerPostgreSQLJsonQueryFunction( functionContributions.getTypeConfiguration() ) );
+		functionRegistry.register( "json_exists",
+				new SpannerPostgreSQLJsonExistsFunction( functionContributions.getTypeConfiguration() ) );
 
 		functionFactory.unnest_postgresql( false );
 		functionFactory.arrayLength_spannerpg();

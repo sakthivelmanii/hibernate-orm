@@ -6,6 +6,7 @@ import java.util.List;
 import jakarta.persistence.Tuple;
 import org.hibernate.HibernateException;
 import org.hibernate.JDBCException;
+import org.hibernate.QueryException;
 import org.hibernate.community.dialect.SingleStoreDialect;
 import org.hibernate.dialect.CockroachDialect;
 import org.hibernate.dialect.DB2Dialect;
@@ -13,10 +14,12 @@ import org.hibernate.dialect.H2Dialect;
 import org.hibernate.dialect.MariaDBDialect;
 import org.hibernate.dialect.OracleDialect;
 import org.hibernate.dialect.SQLServerDialect;
+import org.hibernate.dialect.SpannerPostgreSQLDialect;
 import org.hibernate.sql.exec.ExecutionException;
 
 import org.hibernate.testing.orm.junit.DialectFeatureChecks;
 import org.hibernate.testing.orm.junit.DomainModel;
+import org.hibernate.testing.orm.junit.RequiresDialect;
 import org.hibernate.testing.orm.junit.RequiresDialectFeature;
 import org.hibernate.testing.orm.junit.SessionFactory;
 import org.hibernate.testing.orm.junit.SessionFactoryScope;
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.hibernate.orm.test.function.json.JsonTestHelper.assertNoInjection;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -163,6 +167,7 @@ public class JsonExistsTest {
 	@SkipForDialect(dialectClass = CockroachDialect.class, reason = "The CockroachDB emulation doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = SingleStoreDialect.class, reason = "The SingleStore emulation doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = DB2Dialect.class, reason = "DB2 doesn't support quoted member names in JSON paths")
+	@SkipForDialect(dialectClass = SpannerPostgreSQLDialect.class, reason = "The Spanner PostgreSQL emulation doesn't support quoted member names in JSON paths")
 	public void testPathQuoteRoundTrip(SessionFactoryScope scope) {
 		JsonValueTest.persistSpecialCharacterEntity( scope );
 		scope.inSession( em -> {
@@ -181,12 +186,71 @@ public class JsonExistsTest {
 	@SkipForDialect(dialectClass = CockroachDialect.class, reason = "The CockroachDB emulation doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = SingleStoreDialect.class, reason = "The SingleStore emulation doesn't support quoted member names in JSON paths")
 	@SkipForDialect(dialectClass = DB2Dialect.class, reason = "DB2 doesn't support quoted member names in JSON paths")
+	@SkipForDialect(dialectClass = SpannerPostgreSQLDialect.class, reason = "The Spanner PostgreSQL emulation doesn't support quoted member names in JSON paths")
 	public void testPathBackslashRoundTrip(SessionFactoryScope scope) {
 		JsonValueTest.persistSpecialCharacterEntity( scope );
 		scope.inSession( em -> {
 			assertEquals( true, em.createQuery( "select json_exists(e.json, :path) from EntityWithJson e where e.id = 2", Boolean.class )
 					.setParameter( "path", "$.\"a\\\\b\"" )
 					.getSingleResult() );
+		} );
+	}
+
+	@Test
+	@RequiresDialect(SpannerPostgreSQLDialect.class)
+	public void testSpannerPostgreSQLNullAndEdgeCases(SessionFactoryScope scope) {
+		scope.inTransaction( em -> {
+			EntityWithJson nullDoc = new EntityWithJson();
+			nullDoc.setId( 2L );
+			nullDoc.setJson( null );
+			em.persist( nullDoc );
+		} );
+		scope.inSession( em -> {
+			// SQL NULL document obeys 3-valued logic in WHERE / WHERE NOT (excluded from both),
+			// while SELECT wraps predicate functions as boolean (false for unknown)
+			assertEquals( false, em.createQuery( "select json_exists(e.json, '$.theString') from EntityWithJson e where e.id = 2", Boolean.class )
+					.getSingleResult() );
+			assertEquals( List.of( 1L ), em.createQuery( "select e.id from EntityWithJson e where json_exists(e.json, '$.theString')", Long.class )
+					.getResultList() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where not json_exists(e.json, '$.theString')", Long.class )
+					.getResultList() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where json_exists(cast(null as String), '$.theString')", Long.class )
+					.getResultList() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where not json_exists(cast(null as String), '$.theString')", Long.class )
+					.getResultList() );
+
+			// JSON null value exists (true) vs missing key (false)
+			assertEquals( true, em.createQuery( "select json_exists(e.json, '$.theNull') from EntityWithJson e where e.id = 1", Boolean.class )
+					.getSingleResult() );
+			assertEquals( false, em.createQuery( "select json_exists(e.json, '$.missing') from EntityWithJson e where e.id = 1", Boolean.class )
+					.getSingleResult() );
+
+			// SQL NULL path literal, bound NULL path parameter (3VL in WHERE / WHERE NOT), and bound NULL passing parameter
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where json_exists(e.json, null)", Long.class )
+					.getResultList() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where not json_exists(e.json, null)", Long.class )
+					.getResultList() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where json_exists(e.json, :path)", Long.class )
+					.setParameter( "path", null )
+					.getResultList() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where not json_exists(e.json, :path)", Long.class )
+					.setParameter( "path", null )
+					.getResultList() );
+			assertEquals( false, em.createQuery( "select json_exists(e.json, '$.theArray[$idx]' passing :idx as idx) from EntityWithJson e where e.id = 1", Boolean.class )
+					.setParameter( "idx", null )
+					.getSingleResult() );
+
+			// Root path '$' and empty/malformed paths
+			assertEquals( true, em.createQuery( "select json_exists(e.json, '$') from EntityWithJson e where e.id = 1", Boolean.class )
+					.getSingleResult() );
+			assertEquals( List.of(), em.createQuery( "select e.id from EntityWithJson e where e.id = 2 and not json_exists(e.json, '$')", Long.class )
+					.getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_exists(e.json, '') from EntityWithJson e", Boolean.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_exists(e.json, 'theString') from EntityWithJson e", Boolean.class ).getResultList() );
+
+			// Rejected ON ERROR modes
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_exists(e.json, '$.theString' true on error) from EntityWithJson e", Boolean.class ).getResultList() );
+			assertThrows( QueryException.class, () -> em.createQuery( "select json_exists(e.json, '$.theString' false on error) from EntityWithJson e", Boolean.class ).getResultList() );
 		} );
 	}
 

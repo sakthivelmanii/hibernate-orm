@@ -1223,7 +1223,8 @@ abstract public class DialectFeatureChecks {
 				&& !( dialect instanceof SQLServerDialect )
 				&& !( dialect instanceof H2Dialect )
 				&& !( dialect instanceof CockroachDialect )
-				&& !( dialect instanceof SpannerDialect );
+				&& !( dialect instanceof SpannerDialect )
+				&& !( dialect instanceof SpannerPostgreSQLDialect );
 		}
 	}
 
@@ -1262,6 +1263,7 @@ abstract public class DialectFeatureChecks {
 				&& !( dialect instanceof CockroachDialect )
 				// Spanner does not support ON ERROR or ON EMPTY clauses
 				&& !( dialect instanceof SpannerDialect )
+				&& !( dialect instanceof SpannerPostgreSQLDialect )
 				// CUBRID doesn't have a native json_value or json_query function
 				&& !( dialect instanceof CUBRIDDialect )
 				// PostgreSQL added support for native json_value in version 17
